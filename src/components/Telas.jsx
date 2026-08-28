@@ -99,13 +99,13 @@ export function NovoPedido() {
             </datalist>
           </label>
           <label>
-            Descrição opcional
+            Descrição
             <textarea
               value={descricao}
               onChange={(e) => setDescricao(e.target.value)}
               maxLength={500}
               rows={4}
-              placeholder="Ex.: sem cebola, consumo no local…"
+              placeholder="Adicione uma descrição ao pedido - opcional"
             />
           </label>
           <button className="button button-primary" disabled={!funcionario || !produto}>
