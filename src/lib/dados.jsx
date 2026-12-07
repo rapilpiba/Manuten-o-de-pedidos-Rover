@@ -1,168 +1,271 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { carregar, salvar, migrar, novoId, VERSAO } from './storage.js';
-import { lerPreco, limiteDoDia } from './format.js';
+import {
+  carregar, salvar, migrar, novoId, VERSAO, CHAVE_CACHE, lerModoSalvo, gravarModoRemoto,
+  removerDadosLocais, temDados
+} from './storage.js';
+import * as servidor from './servidor.js';
+import { lerPreco, limiteDoDia, chaveId } from './format.js';
 
 const DadosContext = createContext(null);
 
+/**
+ * Regras do modo local (sem servidor): o mesmo que o banco faz no modo remoto.
+ * Função pura: recebe o estado e a operação, devolve { erro } ou { proximo, pedido? }.
+ */
+function reduzirLocal(atual, op) {
+  switch (op.tipo) {
+    case 'cadastro': {
+      const { campo, entrada, idOriginal } = op;
+      const id = String(entrada.id).trim();
+      const nome = String(entrada.nome).trim();
+      const conflito = atual[campo].some((x) => chaveId(x.id) === chaveId(id) && x.id !== idOriginal);
+      if (conflito) {
+        return { erro: campo === 'funcionarios' ? 'Já existe um funcionário com este ID.' : 'Já existe um produto com este ID.' };
+      }
+      const ativo = entrada.ativo !== false;
+      const extra = campo === 'produtos' ? { precoCentavos: lerPreco(entrada.preco) } : {};
+      if (idOriginal) {
+        return {
+          proximo: {
+            ...atual,
+            [campo]: atual[campo].map((x) => (x.id === idOriginal ? { ...x, id, nome, ativo, ...extra } : x))
+          }
+        };
+      }
+      return {
+        proximo: {
+          ...atual,
+          [campo]: [...atual[campo], { id, nome, ativo, ...extra, criadoEm: new Date().toISOString() }]
+        }
+      };
+    }
+    case 'alternar':
+      return {
+        proximo: {
+          ...atual,
+          [op.campo]: atual[op.campo].map((x) => (x.id === op.id ? { ...x, ativo: !x.ativo } : x))
+        }
+      };
+    case 'lancar': {
+      const { funcionarioId, produtoId, descricao } = op.entrada;
+      const funcionario = atual.funcionarios.find((f) => chaveId(f.id) === chaveId(funcionarioId) && f.ativo);
+      const produto = atual.produtos.find((p) => chaveId(p.id) === chaveId(produtoId) && p.ativo);
+      if (!funcionario || !produto) return { erro: 'Funcionário ou produto inexistente ou inativo.' };
+      const pedido = {
+        id: novoId(),
+        numero: atual.proximoPedido,
+        funcionarioId: funcionario.id,
+        funcionarioNome: funcionario.nome,
+        produtoId: produto.id,
+        produtoNome: produto.nome,
+        precoCentavos: produto.precoCentavos,
+        descricao: String(descricao || '').trim().slice(0, 500),
+        situacao: 'CONFIRMADO',
+        criadoEm: new Date().toISOString(),
+        canceladoEm: null,
+        motivoCancelamento: null
+      };
+      return { pedido, proximo: { ...atual, pedidos: [...atual.pedidos, pedido], proximoPedido: atual.proximoPedido + 1 } };
+    }
+    case 'cancelar':
+      return {
+        proximo: {
+          ...atual,
+          pedidos: atual.pedidos.map((p) => (
+            p.id === op.id && p.situacao === 'CONFIRMADO'
+              ? {
+                ...p,
+                situacao: 'CANCELADO',
+                canceladoEm: new Date().toISOString(),
+                motivoCancelamento: String(op.motivo || '').trim() || null
+              }
+              : p
+          ))
+        }
+      };
+    case 'substituir':
+      return { proximo: migrar(op.novos) };
+    default:
+      return { erro: 'Operação desconhecida.' };
+  }
+}
+
+const INTERVALO_ATUALIZACAO = 15_000;
+
 export function DadosProvider({ children }) {
-  const [dados, setDados] = useState(() => carregar());
+  const modoInicial = lerModoSalvo() === 'remoto' ? 'remoto' : 'local';
+  const [dados, setDados] = useState(() => carregar(modoInicial === 'remoto' ? CHAVE_CACHE : undefined));
+  const [modo, setModo] = useState(modoInicial);
+  // 'ok' | 'offline' (servidor inalcançável) | 'chave' (precisa da chave de acesso)
+  const [conexao, setConexao] = useState('ok');
+  const [dadosLocais, setDadosLocais] = useState(null);
   const [erroGravacao, setErroGravacao] = useState('');
   const primeiraCarga = useRef(true);
 
-  // Toda alteração é gravada no aparelho. Se a gravação falhar (armazenamento
-  // cheio, navegação privada), o operador precisa saber na hora — senão ele
-  // trabalha o expediente inteiro achando que está salvando.
+  // Estado síncrono: as ações calculam o resultado aqui, e não dentro de
+  // setDados (o React pode adiar essa função; o retorno saía vazio quando havia
+  // dois envios seguidos).
+  const dadosRef = useRef(dados);
+  const modoRef = useRef(modoInicial);
+  const emVoo = useRef(0);
+  const aplicar = useCallback((proximo) => {
+    dadosRef.current = proximo;
+    setDados(proximo);
+  }, []);
+
+  // Toda ação espera a verificação inicial (existe servidor?) terminar.
+  const inicio = useRef(null);
+  if (!inicio.current) {
+    let liberar;
+    const promessa = new Promise((resolve) => { liberar = resolve; });
+    inicio.current = { promessa, liberar };
+  }
+
+  // Modo local: grava no aparelho e avisa se falhar. Modo remoto: só mantém uma
+  // cópia para abrir sem internet (falha nela não é grave).
   useEffect(() => {
     if (primeiraCarga.current) {
       primeiraCarga.current = false;
       return;
     }
-    setErroGravacao(salvar(dados) ? '' : 'Não foi possível gravar neste aparelho. Exporte uma cópia agora mesmo.');
-  }, [dados]);
+    const gravou = salvar(dados, modo === 'remoto' ? CHAVE_CACHE : undefined);
+    setErroGravacao(gravou || modo === 'remoto'
+      ? ''
+      : 'Não foi possível gravar neste aparelho. Exporte uma cópia agora mesmo.');
+  }, [dados, modo]);
 
-  const acoes = useMemo(() => ({
-    salvarFuncionario(entrada, idOriginal) {
-      const id = String(entrada.id || '').trim();
-      const nome = String(entrada.nome || '').trim();
-      if (!id || !nome) return { erro: 'Informe ID e nome.' };
+  const carregarDoServidor = useCallback(async () => {
+    const r = await servidor.carregarTudo();
+    if (r.semChave) { setConexao('chave'); return null; }
+    if (r.offline) { setConexao('offline'); return null; }
+    const novos = migrar(r.dados);
+    if (emVoo.current === 0) aplicar(novos);
+    setConexao('ok');
+    return novos;
+  }, [aplicar]);
 
-      let resultado = {};
-      setDados((atual) => {
-        const conflito = atual.funcionarios.some(
-          (f) => f.id.toLowerCase() === id.toLowerCase() && f.id !== idOriginal
-        );
-        if (conflito) {
-          resultado = { erro: 'Já existe um funcionário com este ID.' };
-          return atual;
+  useEffect(() => {
+    let vivo = true;
+    (async () => {
+      const temServidor = await servidor.existe();
+      if (!vivo) return;
+      if (temServidor) {
+        gravarModoRemoto();
+        modoRef.current = 'remoto';
+        setModo('remoto');
+        const doServidor = await carregarDoServidor();
+        const locais = carregar();
+        if (vivo && doServidor && !temDados(doServidor) && temDados(locais)) setDadosLocais(locais);
+      } else if (lerModoSalvo() === 'remoto') {
+        setConexao('offline'); // aparelho que já usou o servidor, agora sem rede
+      }
+    })().finally(() => inicio.current.liberar());
+    return () => { vivo = false; };
+  }, [carregarDoServidor]);
+
+  // Vê o que outros aparelhos lançaram: ao voltar para a aba e de tempos em tempos.
+  useEffect(() => {
+    if (modo !== 'remoto' || conexao === 'chave') return undefined;
+    const atualizar = () => { if (document.visibilityState !== 'hidden') carregarDoServidor(); };
+    const timer = setInterval(atualizar, INTERVALO_ATUALIZACAO);
+    document.addEventListener('visibilitychange', atualizar);
+    window.addEventListener('online', atualizar);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', atualizar);
+      window.removeEventListener('online', atualizar);
+    };
+  }, [modo, conexao, carregarDoServidor]);
+
+  const acoes = useMemo(() => {
+    async function executar(op) {
+      await inicio.current.promessa;
+      if (modoRef.current === 'local') {
+        const r = reduzirLocal(dadosRef.current, op);
+        if (r.erro) return { erro: r.erro };
+        aplicar(r.proximo);
+        return r.pedido ? { pedido: r.pedido } : {};
+      }
+      emVoo.current += 1;
+      try {
+        const r = await servidor.executar(op);
+        if (r.erro) {
+          if (r.semChave) setConexao('chave');
+          return { erro: r.erro };
         }
-
-        const ativo = entrada.ativo !== false;
-        if (idOriginal) {
-          return {
-            ...atual,
-            funcionarios: atual.funcionarios.map((f) => (
-              f.id === idOriginal ? { ...f, id, nome, ativo } : f
-            ))
-          };
-        }
-        return {
-          ...atual,
-          funcionarios: [...atual.funcionarios, { id, nome, ativo, criadoEm: new Date().toISOString() }]
-        };
-      });
-      return resultado;
-    },
-
-    salvarProduto(entrada, idOriginal) {
-      const id = String(entrada.id || '').trim();
-      const nome = String(entrada.nome || '').trim();
-      const precoCentavos = lerPreco(entrada.preco);
-      if (!id || !nome) return { erro: 'Informe ID e nome.' };
-      if (precoCentavos === null) return { erro: 'Informe um preço válido (ex.: 49,90).' };
-
-      let resultado = {};
-      setDados((atual) => {
-        const conflito = atual.produtos.some(
-          (p) => p.id.toLowerCase() === id.toLowerCase() && p.id !== idOriginal
-        );
-        if (conflito) {
-          resultado = { erro: 'Já existe um produto com este ID.' };
-          return atual;
-        }
-
-        const ativo = entrada.ativo !== false;
-        if (idOriginal) {
-          return {
-            ...atual,
-            produtos: atual.produtos.map((p) => (
-              p.id === idOriginal ? { ...p, id, nome, precoCentavos, ativo } : p
-            ))
-          };
-        }
-        return {
-          ...atual,
-          produtos: [...atual.produtos, { id, nome, precoCentavos, ativo, criadoEm: new Date().toISOString() }]
-        };
-      });
-      return resultado;
-    },
-
-    alternarAtivo(tipo, id) {
-      const campo = tipo === 'funcionarios' ? 'funcionarios' : 'produtos';
-      setDados((atual) => ({
-        ...atual,
-        [campo]: atual[campo].map((item) => (item.id === id ? { ...item, ativo: !item.ativo } : item))
-      }));
-    },
-
-    /**
-     * REGRA DE AUDITORIA: o pedido guarda uma cópia do nome e do preço válidos
-     * agora. Renomear o funcionário ou reprecificar o produto depois não pode
-     * alterar nenhum pedido já lançado.
-     */
-    lancarPedido({ funcionarioId, produtoId, descricao }) {
-      let resultado = {};
-      setDados((atual) => {
-        const funcionario = atual.funcionarios.find(
-          (f) => f.id.toLowerCase() === String(funcionarioId).trim().toLowerCase() && f.ativo
-        );
-        const produto = atual.produtos.find(
-          (p) => p.id.toLowerCase() === String(produtoId).trim().toLowerCase() && p.ativo
-        );
-        if (!funcionario || !produto) {
-          resultado = { erro: 'Funcionário ou produto inexistente ou inativo.' };
-          return atual;
-        }
-
-        const pedido = {
-          id: novoId(),
-          numero: atual.proximoPedido,
-          funcionarioId: funcionario.id,
-          funcionarioNome: funcionario.nome,
-          produtoId: produto.id,
-          produtoNome: produto.nome,
-          precoCentavos: produto.precoCentavos,
-          descricao: String(descricao || '').trim(),
-          situacao: 'CONFIRMADO',
-          criadoEm: new Date().toISOString(),
-          canceladoEm: null,
-          motivoCancelamento: null
-        };
-        resultado = { pedido };
-        return { ...atual, pedidos: [...atual.pedidos, pedido], proximoPedido: atual.proximoPedido + 1 };
-      });
-      return resultado;
-    },
-
-    cancelarPedido(id, motivo) {
-      setDados((atual) => ({
-        ...atual,
-        pedidos: atual.pedidos.map((p) => (
-          p.id === id && p.situacao === 'CONFIRMADO'
-            ? {
-              ...p,
-              situacao: 'CANCELADO',
-              canceladoEm: new Date().toISOString(),
-              motivoCancelamento: String(motivo || '').trim() || null
-            }
-            : p
-        ))
-      }));
-    },
-
-    substituirTudo(novos) {
-      setDados(migrar(novos));
+        aplicar(r.mutar(dadosRef.current));
+        setConexao('ok');
+        return { pedido: r.pedido, descartados: r.descartados };
+      } finally {
+        emVoo.current -= 1;
+      }
     }
-  }), []);
+
+    function salvarCadastro(campo, entrada, idOriginal) {
+      const id = String(entrada.id || '').trim();
+      const nome = String(entrada.nome || '').trim();
+      if (!id || !nome) return { erro: 'Informe ID e nome.' };
+      if (campo === 'produtos' && lerPreco(entrada.preco) === null) {
+        return { erro: 'Informe um preço válido (ex.: 49,90).' };
+      }
+      return executar({ tipo: 'cadastro', campo, entrada: { ...entrada, id, nome }, idOriginal });
+    }
+
+    return {
+      salvarFuncionario: (entrada, idOriginal) => salvarCadastro('funcionarios', entrada, idOriginal),
+      salvarProduto: (entrada, idOriginal) => salvarCadastro('produtos', entrada, idOriginal),
+
+      alternarAtivo(tipo, id) {
+        return executar({ tipo: 'alternar', campo: tipo === 'funcionarios' ? 'funcionarios' : 'produtos', id });
+      },
+
+      /**
+       * REGRA DE AUDITORIA: o pedido guarda uma cópia do nome e do preço válidos
+       * agora. Renomear o funcionário ou reprecificar o produto depois não pode
+       * alterar nenhum pedido já lançado.
+       */
+      lancarPedido: (entrada) => executar({ tipo: 'lancar', entrada }),
+
+      cancelarPedido: (id, motivo) => executar({ tipo: 'cancelar', id, motivo }),
+
+      substituirTudo: (novos) => executar({ tipo: 'substituir', novos }),
+
+      /** Leva os dados antigos deste aparelho para o servidor (uma vez). */
+      async enviarLocaisParaServidor() {
+        const locais = carregar();
+        const r = await executar({ tipo: 'substituir', novos: locais });
+        if (!r.erro) {
+          removerDadosLocais();
+          setDadosLocais(null);
+        }
+        return r;
+      },
+
+      async definirChave(valor) {
+        servidor.gravarChave(valor);
+        const r = await servidor.carregarTudo();
+        if (r.semChave) return { erro: 'Chave de acesso inválida.' };
+        if (r.offline) return { erro: 'Sem conexão com o servidor.' };
+        aplicar(migrar(r.dados));
+        setConexao('ok');
+        return {};
+      },
+
+      dispensarMigracao: () => setDadosLocais(null)
+    };
+  }, [aplicar]);
 
   const valor = useMemo(() => ({
     ...dados,
     ...acoes,
     erroGravacao,
+    modo,
+    conexao,
+    dadosLocais,
     funcionariosAtivos: dados.funcionarios.filter((f) => f.ativo),
     produtosAtivos: dados.produtos.filter((p) => p.ativo),
     versao: VERSAO
-  }), [dados, acoes, erroGravacao]);
+  }), [dados, acoes, erroGravacao, modo, conexao, dadosLocais]);
 
   return <DadosContext.Provider value={valor}>{children}</DadosContext.Provider>;
 }
@@ -182,7 +285,7 @@ export function useDados() {
  * 1 e 14 são pessoas diferentes.
  */
 function combinaFuncionario(pedido, busca) {
-  if (pedido.funcionarioId.toLowerCase() === busca) return true;
+  if (chaveId(pedido.funcionarioId) === chaveId(busca)) return true;
   return pedido.funcionarioNome.toLowerCase().includes(busca);
 }
 

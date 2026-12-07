@@ -2,6 +2,8 @@ import { Component, useMemo, useState } from 'react';
 import { DadosProvider } from './lib/dados.jsx';
 import { NovoPedido, Cadastros, Historico, Relatorio } from './components/Telas.jsx';
 import { Backup } from './components/Backup.jsx';
+import { Acesso, Faixa } from './components/Acesso.jsx';
+import { useDados } from './lib/dados.jsx';
 
 const ABAS = [
   ['pedido', 'Novo pedido'],
@@ -15,11 +17,25 @@ const ABAS = [
 const TELAS = {
   pedido: () => <NovoPedido />,
   historico: () => <Historico />,
-  funcionarios: () => <Cadastros tipo="funcionarios" />,
-  produtos: () => <Cadastros tipo="produtos" />,
+  funcionarios: () => <Cadastros key="funcionarios" tipo="funcionarios" />,
+  produtos: () => <Cadastros key="produtos" tipo="produtos" />,
   relatorio: () => <Relatorio />,
   backup: () => <Backup />
 };
+
+function Tela({ aba }) {
+  const { conexao } = useDados();
+  return (
+    <>
+      {conexao === 'chave' ? <Acesso /> : (
+        <>
+          <Faixa />
+          {TELAS[aba]()}
+        </>
+      )}
+    </>
+  );
+}
 
 class LimiteDeErro extends Component {
   constructor(props) {
@@ -91,7 +107,7 @@ export default function App() {
               </select>
             </header>
 
-            {TELAS[aba]()}
+            <Tela aba={aba} />
           </main>
         </div>
       </DadosProvider>

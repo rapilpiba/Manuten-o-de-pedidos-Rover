@@ -1,6 +1,6 @@
 import { memo, useMemo, useRef, useState } from 'react';
 import { useDados, filtrarPedidos, resumir } from '../lib/dados.jsx';
-import { formatarMoeda, formatarDataHora, formatarDataLonga, numeroPedido, hojeInput } from '../lib/format.js';
+import { chaveId, formatarMoeda, formatarDataHora, formatarDataLonga, numeroPedido, hojeInput } from '../lib/format.js';
 
 function Aviso({ tipo = 'info', children }) {
   if (!children) return null;
@@ -16,23 +16,33 @@ export function NovoPedido() {
   const [descricao, setDescricao] = useState('');
   const [aviso, setAviso] = useState(null);
   const primeiroCampo = useRef(null);
+  const enviando = useRef(false);
 
   // Busca por chave em vez de percorrer a lista a cada tecla digitada.
   const porFuncionario = useMemo(
-    () => new Map(dados.funcionariosAtivos.map((f) => [f.id.toLowerCase(), f])),
+    () => new Map(dados.funcionariosAtivos.map((f) => [chaveId(f.id), f])),
     [dados.funcionariosAtivos]
   );
   const porProduto = useMemo(
-    () => new Map(dados.produtosAtivos.map((p) => [p.id.toLowerCase(), p])),
+    () => new Map(dados.produtosAtivos.map((p) => [chaveId(p.id), p])),
     [dados.produtosAtivos]
   );
 
-  const funcionario = porFuncionario.get(funcionarioId.trim().toLowerCase()) || null;
-  const produto = porProduto.get(produtoId.trim().toLowerCase()) || null;
+  const funcionario = porFuncionario.get(chaveId(funcionarioId)) || null;
+  const produto = porProduto.get(chaveId(produtoId)) || null;
 
-  function enviar(evento) {
+  async function enviar(evento) {
     evento.preventDefault();
-    const { pedido, erro } = dados.lancarPedido({ funcionarioId, produtoId, descricao });
+    // Enter ou clique duplo não pode lançar o mesmo pedido duas vezes.
+    if (enviando.current) return;
+    enviando.current = true;
+    let resposta;
+    try {
+      resposta = await dados.lancarPedido({ funcionarioId, produtoId, descricao });
+    } finally {
+      enviando.current = false;
+    }
+    const { pedido, erro } = resposta;
     if (erro) {
       setAviso({ tipo: 'error', texto: erro });
       return;
@@ -171,6 +181,12 @@ export function Cadastros({ tipo }) {
   const [form, setForm] = useState({ id: '', nome: '', preco: '', ativo: true });
   const [editando, setEditando] = useState(null);
   const [aviso, setAviso] = useState(null);
+  const enviando = useRef(false);
+
+  async function alternar(item) {
+    const { erro } = await dados.alternarAtivo(tipo, item.id);
+    setAviso(erro ? { tipo: 'error', texto: erro } : null);
+  }
 
   function limpar() {
     setEditando(null);
@@ -188,10 +204,18 @@ export function Cadastros({ tipo }) {
     setAviso(null);
   }
 
-  function enviar(evento) {
+  async function enviar(evento) {
     evento.preventDefault();
-    const salvar = ehFuncionario ? dados.salvarFuncionario : dados.salvarProduto;
-    const { erro } = salvar(form, editando) || {};
+    if (enviando.current) return;
+    enviando.current = true;
+    let resposta;
+    try {
+      const salvar = ehFuncionario ? dados.salvarFuncionario : dados.salvarProduto;
+      resposta = (await salvar(form, editando)) || {};
+    } finally {
+      enviando.current = false;
+    }
+    const { erro } = resposta;
     if (erro) {
       setAviso({ tipo: 'error', texto: erro });
       return;
@@ -265,7 +289,7 @@ export function Cadastros({ tipo }) {
                     item={item}
                     ehFuncionario={ehFuncionario}
                     aoEditar={editar}
-                    aoAlternar={() => dados.alternarAtivo(tipo, item.id)}
+                    aoAlternar={alternar}
                   />
                 ))}
                 {!itens.length && (
@@ -292,10 +316,13 @@ export function Historico() {
   const encontrados = useMemo(() => filtrarPedidos(dados.pedidos, aplicados), [dados.pedidos, aplicados]);
   const resumo = useMemo(() => resumir(encontrados), [encontrados]);
 
-  function cancelar(pedido) {
+  const [erroCancelar, setErroCancelar] = useState('');
+
+  async function cancelar(pedido) {
     const motivo = window.prompt(`Motivo do cancelamento do pedido ${numeroPedido(pedido.numero)} (opcional):`);
     if (motivo === null) return;
-    dados.cancelarPedido(pedido.id, motivo);
+    const { erro } = await dados.cancelarPedido(pedido.id, motivo);
+    setErroCancelar(erro || '');
   }
 
   return (
@@ -307,6 +334,8 @@ export function Historico() {
           <p className="muted">Pesquise pelo ID ou pelo nome do funcionário.</p>
         </div>
       </div>
+
+      <Aviso tipo="error">{erroCancelar}</Aviso>
 
       <form className="panel filter-bar" onSubmit={(e) => { e.preventDefault(); setAplicados(filtros); }}>
         <label>

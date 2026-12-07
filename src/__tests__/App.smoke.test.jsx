@@ -11,7 +11,7 @@ import App from '../App.jsx';
 let container;
 let root;
 
-beforeEach(() => {
+beforeEach(async () => {
   localStorage.clear();
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -23,27 +23,27 @@ afterEach(() => {
   container.remove();
 });
 
-function montar() {
-  act(() => {
+async function montar() {
+  await act(async () => {
     root = createRoot(container);
     root.render(<App />);
   });
 }
 
 describe('aplicação', () => {
-  it('monta sem erro e mostra a tela de novo pedido', () => {
-    montar();
+  it('monta sem erro e mostra a tela de novo pedido', async () => {
+    await montar();
     expect(container.textContent).toContain('Novo pedido');
     expect(container.textContent).toContain('Rover Pizzaria');
   });
 
-  it('avisa que faltam cadastros antes de lançar pedidos', () => {
-    montar();
+  it('avisa que faltam cadastros antes de lançar pedidos', async () => {
+    await montar();
     expect(container.textContent).toContain('Cadastre pelo menos um funcionário');
   });
 
-  it('navega por todas as seções sem quebrar', () => {
-    montar();
+  it('navega por todas as seções sem quebrar', async () => {
+    await montar();
     const botoes = [...container.querySelectorAll('.sidebar nav button')];
     expect(botoes.length).toBe(6);
     for (const botao of botoes) {
@@ -52,7 +52,7 @@ describe('aplicação', () => {
     expect(container.textContent).toContain('Cópia dos dados');
   });
 
-  it('carrega pedidos já gravados no aparelho', () => {
+  it('carrega pedidos já gravados no aparelho', async () => {
     localStorage.setItem('rover-pizzaria-dados', JSON.stringify({
       versao: 1,
       funcionarios: [{ id: '01', nome: 'Maria Silva', ativo: true }],
@@ -65,7 +65,7 @@ describe('aplicação', () => {
       proximoPedido: 8
     }));
 
-    montar();
+    await montar();
     const historico = [...container.querySelectorAll('.sidebar nav button')]
       .find((b) => b.textContent === 'Histórico');
     act(() => { historico.dispatchEvent(new MouseEvent('click', { bubbles: true })); });

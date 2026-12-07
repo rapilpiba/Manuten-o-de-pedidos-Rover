@@ -32,6 +32,20 @@ ver de casa os pedidos que a pizzaria está lançando agora.
 | Custo de hospedagem | Zero | Zero (Tailscale) |
 | Risco de perder dados | Alto sem cópia | Baixo (banco no servidor) |
 
+## Modo servidor (banco de dados)
+
+Com a pasta `api/` publicada na Vercel e um banco Postgres (Neon) conectado, o
+app passa a gravar no banco e **todos os aparelhos veem os mesmos pedidos**. Sem
+a API (por exemplo no `npm run dev`), ele continua funcionando no modo local
+descrito acima.
+
+- `api/` — funções da Vercel: `dados`, `cadastros`, `pedidos`, `importar`, `saude`.
+- `db/schema.sql` — tabelas (a API também as cria sozinha na primeira chamada).
+- IDs únicos garantidos **no banco**: `01`, `1` e `001` são o mesmo ID; `P1` e `p1` também.
+- Variáveis de ambiente: veja `.env.example` (`DATABASE_URL` e `ROVER_CHAVE_ACESSO`).
+- Na primeira abertura com o servidor vazio, o app oferece enviar os dados
+  antigos do aparelho para o banco.
+
 ## Como executar
 
 ```bash
@@ -64,7 +78,7 @@ navegador. Escolha **"Salvar como PDF"** como destino para gerar o arquivo.
 npm test
 ```
 
-São 24 testes cobrindo o que quebra em silêncio: conversão de preço em todos os
+São 56 testes (a API roda contra um Postgres de verdade, em memória, via PGlite) cobrindo o que quebra em silêncio: conversão de preço em todos os
 formatos, migração e leitura defensiva dos dados gravados, filtros e totais, e
 — pela interface de verdade — a regra de que reprecificar um produto **não**
 altera pedidos já lançados.

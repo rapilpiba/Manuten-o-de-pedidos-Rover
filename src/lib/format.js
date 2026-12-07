@@ -60,6 +60,7 @@ export function lerPreco(valor) {
     normalizado = bruto.replace(',', '.');
   }
 
+  if (!/^\d*\.?\d+$|^\d+\.$/.test(normalizado)) return null;
   const numero = Number(normalizado);
   if (!Number.isFinite(numero) || numero < 0 || numero > 10_000_000) return null;
   return Math.round(numero * 100);
@@ -79,4 +80,17 @@ export function limiteDoDia(data, ponta) {
   return ponta === 'fim'
     ? new Date(ano, mes - 1, dia, 23, 59, 59, 999).getTime()
     : new Date(ano, mes - 1, dia, 0, 0, 0, 0).getTime();
+}
+
+
+/**
+ * Chave de comparação de IDs. "01" e "1" são o mesmo ID para quem opera o
+ * sistema, então IDs só com dígitos comparam pelo valor numérico (sem zeros à
+ * esquerda); os demais comparam sem diferenciar maiúsculas ("p1" = "P1").
+ * O ID continua sendo exibido e gravado exatamente como foi digitado.
+ */
+export function chaveId(id) {
+  const texto = String(id ?? '').trim();
+  if (/^\d+$/.test(texto)) return texto.replace(/^0+(?=\d)/, '');
+  return texto.toLowerCase();
 }

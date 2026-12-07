@@ -10,12 +10,12 @@ import App from '../App.jsx';
 let container;
 let root;
 
-beforeEach(() => {
+beforeEach(async () => {
   localStorage.clear();
   container = document.createElement('div');
   document.body.appendChild(container);
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  act(() => {
+  await act(async () => {
     root = createRoot(container);
     root.render(<App />);
   });
@@ -52,31 +52,31 @@ function irPara(nome) {
   act(() => { botao.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
 }
 
-function enviarFormulario(seletor = 'form.stack') {
+async function enviarFormulario(seletor = 'form.stack') {
   const form = container.querySelector(seletor);
-  act(() => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+  await act(async () => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
 }
 
-function cadastrar(secao, campos) {
+async function cadastrar(secao, campos) {
   irPara(secao);
   const inputs = container.querySelectorAll('form.stack input');
   digitar(inputs[0], campos.id);
   digitar(inputs[1], campos.nome);
   if (campos.preco !== undefined) digitar(inputs[2], campos.preco);
-  enviarFormulario();
+  await enviarFormulario();
 }
 
 describe('regra de auditoria', () => {
-  it('reprecificar o produto não altera o pedido já lançado', () => {
-    cadastrar('Funcionários', { id: '01', nome: 'Maria Silva' });
-    cadastrar('Produtos', { id: 'P1', nome: 'Pizza Calabresa', preco: '49,90' });
+  it('reprecificar o produto não altera o pedido já lançado', async () => {
+    await cadastrar('Funcionários', { id: '01', nome: 'Maria Silva' });
+    await cadastrar('Produtos', { id: 'P1', nome: 'Pizza Calabresa', preco: '49,90' });
 
     // Lança o pedido com o preço atual.
     irPara('Novo pedido');
     const campos = container.querySelectorAll('form.stack input');
     digitar(campos[0], '01');
     digitar(campos[1], 'P1');
-    enviarFormulario();
+    await enviarFormulario();
     expect(texto(container)).toContain('R$ 49,90');
 
     // Muda o preço do produto e o nome do funcionário.
@@ -86,7 +86,7 @@ describe('regra de auditoria', () => {
     const camposProduto = container.querySelectorAll('form.stack input');
     digitar(camposProduto[1], 'Pizza Calabresa Grande');
     digitar(camposProduto[2], '59,90');
-    enviarFormulario();
+    await enviarFormulario();
 
     // O histórico precisa continuar mostrando o nome e o preço antigos.
     irPara('Histórico');
@@ -97,27 +97,27 @@ describe('regra de auditoria', () => {
     expect(linha).not.toContain('R$ 59,90');
   });
 
-  it('o pedido seguinte usa o preço novo', () => {
-    cadastrar('Funcionários', { id: '01', nome: 'Maria' });
-    cadastrar('Produtos', { id: 'P1', nome: 'Pizza', preco: '10,00' });
+  it('o pedido seguinte usa o preço novo', async () => {
+    await cadastrar('Funcionários', { id: '01', nome: 'Maria' });
+    await cadastrar('Produtos', { id: 'P1', nome: 'Pizza', preco: '10,00' });
 
     irPara('Novo pedido');
     let campos = container.querySelectorAll('form.stack input');
     digitar(campos[0], '01');
     digitar(campos[1], 'P1');
-    enviarFormulario();
+    await enviarFormulario();
 
     irPara('Produtos');
     const editar = [...container.querySelectorAll('.link-button')].find((b) => b.textContent === 'Editar');
     act(() => { editar.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
     digitar(container.querySelectorAll('form.stack input')[2], '20,00');
-    enviarFormulario();
+    await enviarFormulario();
 
     irPara('Novo pedido');
     campos = container.querySelectorAll('form.stack input');
     digitar(campos[0], '01');
     digitar(campos[1], 'P1');
-    enviarFormulario();
+    await enviarFormulario();
 
     irPara('Histórico');
     const linhas = [...container.querySelectorAll('.history-table tbody tr')];
@@ -126,18 +126,18 @@ describe('regra de auditoria', () => {
     expect(textos).toContain('R$ 10,00');
   });
 
-  it('os dados sobrevivem a fechar e reabrir a aplicação', () => {
-    cadastrar('Funcionários', { id: '01', nome: 'Maria' });
-    cadastrar('Produtos', { id: 'P1', nome: 'Pizza', preco: '30,00' });
+  it('os dados sobrevivem a fechar e reabrir a aplicação', async () => {
+    await cadastrar('Funcionários', { id: '01', nome: 'Maria' });
+    await cadastrar('Produtos', { id: 'P1', nome: 'Pizza', preco: '30,00' });
     irPara('Novo pedido');
     const campos = container.querySelectorAll('form.stack input');
     digitar(campos[0], '01');
     digitar(campos[1], 'P1');
-    enviarFormulario();
+    await enviarFormulario();
 
     // Desmonta e monta de novo, como se o aparelho tivesse sido reaberto.
     act(() => root.unmount());
-    act(() => {
+    await act(async () => {
       root = createRoot(container);
       root.render(<App />);
     });

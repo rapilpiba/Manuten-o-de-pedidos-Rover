@@ -148,10 +148,11 @@ describe('busca por funcionário — ID casa exato, nome casa por trecho', () =>
     expect(filtrarPedidos(pedidos, { funcionario: '  RYAN  ' })).toHaveLength(2);
   });
 
-  it('zeros à esquerda são IDs diferentes', () => {
+  it('zeros à esquerda não mudam o ID: 01 e 1 são o mesmo funcionário', () => {
     const comZero = [...pedidos, { ...pedidoBase, id: 'd', numero: 4, funcionarioId: '01', funcionarioNome: 'ana' }];
-    expect(filtrarPedidos(comZero, { funcionario: '01' })).toHaveLength(1);
-    expect(filtrarPedidos(comZero, { funcionario: '1' })).toHaveLength(1);
+    const ids = (lista) => lista.map((p) => p.id).sort();
+    expect(ids(filtrarPedidos(comZero, { funcionario: '01' }))).toEqual(ids(filtrarPedidos(comZero, { funcionario: '1' })));
+    expect(filtrarPedidos(comZero, { funcionario: '01' }).some((p) => p.id === 'd')).toBe(true);
   });
 
   it('busca sem resultado devolve lista vazia', () => {

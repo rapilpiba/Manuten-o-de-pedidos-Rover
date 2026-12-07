@@ -8,6 +8,10 @@
  */
 
 const CHAVE = 'rover-pizzaria-dados';
+// Cópia dos dados do servidor, só para abrir a tela sem internet. Fica separada
+// dos dados locais antigos, que ainda podem ser enviados ao servidor.
+export const CHAVE_CACHE = 'rover-pizzaria-cache-servidor';
+const CHAVE_MODO = 'rover-pizzaria-modo';
 export const VERSAO = 1;
 
 const VAZIO = { versao: VERSAO, funcionarios: [], produtos: [], pedidos: [], proximoPedido: 1 };
@@ -81,10 +85,10 @@ export function migrar(bruto) {
   return { versao: VERSAO, funcionarios, produtos, pedidos, proximoPedido };
 }
 
-export function carregar() {
+export function carregar(chave = CHAVE) {
   let bruto;
   try {
-    bruto = localStorage.getItem(CHAVE);
+    bruto = localStorage.getItem(chave);
   } catch {
     return { ...VAZIO };
   }
@@ -98,9 +102,9 @@ export function carregar() {
   }
 }
 
-export function salvar(dados) {
+export function salvar(dados, chave = CHAVE) {
   try {
-    localStorage.setItem(CHAVE, JSON.stringify(dados));
+    localStorage.setItem(chave, JSON.stringify(dados));
     return true;
   } catch {
     // Armazenamento cheio ou bloqueado (navegação privada).
@@ -109,3 +113,17 @@ export function salvar(dados) {
 }
 
 export { novoId, VAZIO };
+
+/** Lembra que este aparelho já usou o servidor (para abrir offline sem misturar dados). */
+export function lerModoSalvo() {
+  try { return localStorage.getItem(CHAVE_MODO); } catch { return null; }
+}
+export function gravarModoRemoto() {
+  try { localStorage.setItem(CHAVE_MODO, 'remoto'); } catch { /* sem armazenamento */ }
+}
+export function removerDadosLocais() {
+  try { localStorage.removeItem(CHAVE); } catch { /* sem armazenamento */ }
+}
+export function temDados(d) {
+  return Boolean(d && (d.funcionarios.length || d.produtos.length || d.pedidos.length));
+}
