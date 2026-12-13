@@ -8,7 +8,9 @@
  * A versão do cache muda a cada publicação (o Vite gera nomes de arquivo com
  * hash), então basta trocar o número abaixo ao publicar uma atualização.
  */
-const CACHE = 'rover-pizzaria-v1';
+// v2: a v1 chegou a guardar respostas de /api/ (ex.: /api/dados vazio) e servia
+// essa cópia velha para sempre. Trocar o nome faz o navegador descartá-la.
+const CACHE = 'rover-pizzaria-v2';
 
 self.addEventListener('install', (evento) => {
   evento.waitUntil(
@@ -33,6 +35,10 @@ self.addEventListener('fetch', (evento) => {
 
   const url = new URL(requisicao.url);
   if (url.origin !== self.location.origin) return;
+
+  // A API nunca passa pelo cache: dados do banco precisam vir sempre da rede.
+  // O app já trata a falta de conexão por conta própria (faixa "sem conexão").
+  if (url.pathname.startsWith('/api/')) return;
 
   // Navegação: tenta a rede para pegar atualizações, cai para o cache offline.
   if (requisicao.mode === 'navigate') {
